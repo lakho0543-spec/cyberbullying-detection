@@ -1,0 +1,5 @@
+# Project data (too large / private) — do NOT push raw dataset
+../data/*.csv
+
+# Models ARE pushed (small, needed for deployment)
+# ../models/*.pkl

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyberbullying Detection</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="app-wrapper">
+        <div class="container">
+            <header>
+                <div>
+                    <h1>🛡️ Cyberbullying Detection</h1>
+                    <p class="subtitle">
+                        Multi-class tweet classifier · Logistic Regression · Macro F1 = 0.806
+                    </p>
+                </div>
+                <button id="theme-toggle" class="icon-btn" title="Toggle dark mode">
+                    <span id="theme-icon">🌙</span>
+                </button>
+            </header>
+
+            <main>
+                <label for="tweet-input">Paste a tweet to analyze:</label>
+                <textarea id="tweet-input" placeholder="Type or paste text here..."
+                          rows="5" maxlength="5000"></textarea>
+                <div class="input-meta">
+                    <span id="char-count">0 / 5000</span>
+                    <span id="examples">
+                        Try:
+                        <button class="example" data-text="You are such a dumb idiot, nobody likes you.">insult</button>
+                        <button class="example" data-text="Great match today, well played!">safe</button>
+                        <button class="example" data-text="Go back to your country, we don't want your kind here.">ethnicity</button>
+                    </span>
+                </div>
+
+                <div class="button-row">
+                    <button id="analyze-btn">Analyze</button>
+                    <button id="clear-btn" class="secondary">Clear</button>
+                </div>
+
+                <div id="loading" class="hidden">
+                    <div class="spinner"></div>
+                    <p>Analyzing...</p>
+                </div>
+
+                <div id="error" class="error-box hidden"></div>
+
+                <div id="result" class="result-box hidden">
+                    <div class="result-header">
+                        <h2>Prediction</h2>
+                        <button id="copy-btn" class="icon-btn" title="Copy result as JSON">📋</button>
+                    </div>
+                    <div class="prediction">
+                        <span id="predicted-class" class="label"></span>
+                        <span id="confidence" class="confidence"></span>
+                    </div>
+
+                    <h3>Confidence across all classes</h3>
+                    <div id="prob-bars"></div>
+
+                    <details>
+                        <summary>See cleaned text</summary>
+                        <pre id="cleaned-text"></pre>
+                    </details>
+                </div>
+            </main>
+
+            <footer>
+                <p>Built with Flask + scikit-learn · Model: Logistic Regression (macro F1 = 0.806)</p>
+            </footer>
+        </div>
+
+        <aside class="history-panel">
+            <div class="history-header">
+                <h2>History</h2>
+                <button id="clear-history-btn" class="text-btn" title="Clear history">Clear</button>
+            </div>
+            <div id="history-list" class="history-list">
+                <p class="empty-state">No predictions yet. Try one above!</p>
+            </div>
+        </aside>
+    </div>
+
+    <script>
+        // ---------- Elements ----------
+        const input = document.getElementById('tweet-input');
+        const charCount = document.getElementById('char-count');
+        const analyzeBtn = document.getElementById('analyze-btn');
+        const clearBtn = document.getElementById('clear-btn');
+        const loading = document.getElementById('loading');
+        const errorBox = document.getElementById('error');
+        const resultBox = document.getElementById('result');
+        const copyBtn = document.getElementById('copy-btn');
+        const historyList = document.getElementById('history-list');
+        const clearHistoryBtn = document.getElementById('clear-history-btn');
+        const themeToggle = document.getElementById('theme-toggle');
+        const themeIcon = document.getElementById('theme-icon');
+
+        // ---------- State ----------
+        let lastResult = null;
+        let history = JSON.parse(localStorage.getItem('cb_history') || '[]');
+
+        // ---------- Theme ----------
+        const savedTheme = localStorage.getItem('cb_theme') || 'light';
+        document.documentElement.setAttribute('data-theme', savedTheme);
+        themeIcon.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+
+        themeToggle.addEventListener('click', () => {
+            const current = document.documentElement.getAttribute('data-theme');
+            const next = current === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', next);
+            localStorage.setItem('cb_theme', next);
+            themeIcon.textContent = next === 'dark' ? '☀️' : '🌙';
+        });
+
+        // ---------- Character counter ----------
+        input.addEventListener('input', () => {
+            charCount.textContent = `${input.value.length} / 5000`;
+        });
+
+        // ---------- Example buttons ----------
+        document.querySelectorAll('.example').forEach(btn => {
+            btn.addEventListener('click', () => {
+                input.value = btn.dataset.text;
+                input.dispatchEvent(new Event('input'));
+            });
+        });
+
+        // ---------- Class colors ----------
+        const CLASS_COLORS = {
+            'age': '#2E86AB',
+            'ethnicity': '#A23B72',
+            'gender': '#F18F01',
+            'not_cyberbullying': '#28A745',
+            'other_cyberbullying': '#6C757D',
+            'religion': '#C73E1D',
+        };
+
+        // ---------- Helpers ----------
+        function showError(msg) {
+            errorBox.textContent = msg;
+            errorBox.classList.remove('hidden');
+            resultBox.classList.add('hidden');
+        }
+
+        function clearError() {
+            errorBox.classList.add('hidden');
+            errorBox.textContent = '';
+        }
+
+        function renderProbBars(probs) {
+            const sorted = Object.entries(probs).sort((a, b) => b[1] - a[1]);
+            const container = document.getElementById('prob-bars');
+            container.innerHTML = '';
+            sorted.forEach(([cls, p]) => {
+                const pct = (p * 100).toFixed(1);
+                const color = CLASS_COLORS[cls] || '#555';
+                const row = document.createElement('div');
+                row.className = 'prob-row';
+                row.innerHTML = `
+                    <span class="prob-label" style="color:${color}">${cls}</span>
+                    <div class="prob-track">
+                        <div class="prob-fill" style="width:${pct}%; background:${color}"></div>
+                    </div>
+                    <span class="prob-value">${pct}%</span>
+                `;
+                container.appendChild(row);
+            });
+        }
+
+        function renderHistory() {
+            if (history.length === 0) {
+                historyList.innerHTML = '<p class="empty-state">No predictions yet. Try one above!</p>';
+                return;
+            }
+            historyList.innerHTML = '';
+            history.forEach((item, idx) => {
+                const div = document.createElement('div');
+                div.className = 'history-item';
+                div.innerHTML = `
+                    <div class="history-text">${escapeHtml(item.text.slice(0, 60))}${item.text.length > 60 ? '…' : ''}</div>
+                    <div class="history-meta">
+                        <span style="color:${CLASS_COLORS[item.prediction] || '#333'}">${item.prediction}</span>
+                        <span>${(item.confidence * 100).toFixed(1)}%</span>
+                    </div>
+                `;
+                historyList.appendChild(div);
+            });
+        }
+
+        function escapeHtml(s) {
+            const div = document.createElement('div');
+            div.textContent = s;
+            return div.innerHTML;
+        }
+
+        // ---------- Analyze ----------
+        async function analyze() {
+            const text = input.value.trim();
+            if (!text) {
+                showError('Please enter some text first.');
+                return;
+            }
+
+            clearError();
+            resultBox.classList.add('hidden');
+            loading.classList.remove('hidden');
+            analyzeBtn.disabled = true;
+
+            try {
+                const res = await fetch('/predict', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text })
+                });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    showError(data.error || 'Something went wrong.');
+                    return;
+                }
+
+                // Show result
+                lastResult = data;
+                const cls = data.prediction;
+                document.getElementById('predicted-class').textContent = cls;
+                document.getElementById('predicted-class').style.color =
+                    CLASS_COLORS[cls] || '#333';
+                document.getElementById('confidence').textContent =
+                    `${(data.confidence * 100).toFixed(1)}% confidence`;
+                renderProbBars(data.all_probabilities);
+                document.getElementById('cleaned-text').textContent = data.cleaned_text;
+                resultBox.classList.remove('hidden');
+
+                // Add to history
+                history.unshift({
+                    text: text,
+                    prediction: data.prediction,
+                    confidence: data.confidence,
+                    timestamp: new Date().toISOString(),
+                });
+                history = history.slice(0, 10);
+                localStorage.setItem('cb_history', JSON.stringify(history));
+                renderHistory();
+            } catch (err) {
+                showError('Network error: ' + err.message);
+            } finally {
+                loading.classList.add('hidden');
+                analyzeBtn.disabled = false;
+            }
+        }
+
+        // ---------- Clear ----------
+        clearBtn.addEventListener('click', () => {
+            input.value = '';
+            input.dispatchEvent(new Event('input'));
+            resultBox.classList.add('hidden');
+            clearError();
+            lastResult = null;
+        });
+
+        // ---------- Copy result ----------
+        copyBtn.addEventListener('click', async () => {
+            if (!lastResult) return;
+            try {
+                await navigator.clipboard.writeText(JSON.stringify(lastResult, null, 2));
+                copyBtn.textContent = '✅';
+                setTimeout(() => { copyBtn.textContent = '📋'; }, 1500);
+            } catch (err) {
+                showError('Could not copy: ' + err.message);
+            }
+        });
+
+        // ---------- Clear history ----------
+        clearHistoryBtn.addEventListener('click', () => {
+            if (!confirm('Clear all prediction history?')) return;
+            history = [];
+            localStorage.removeItem('cb_history');
+            renderHistory();
+        });
+
+        // ---------- Events ----------
+        analyzeBtn.addEventListener('click', analyze);
+        input.addEventListener('keydown', (e) => {
+            if (e.ctrlKey && e.key === 'Enter') analyze();
+        });
+
+        // ---------- Initial render ----------
+        renderHistory();
+    </script>
+</body>
+</html>
