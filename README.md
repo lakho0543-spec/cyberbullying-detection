@@ -222,7 +222,7 @@ The app reads the `PORT` environment variable that Render provides and binds to 
 
 ## 👤 Author
 
-**Muhammad Umar Dayo** (BAI-25S-056)
+**ABDUL MALIK LAKHO** (24F-DS-203)
 Machine Learning course project, BS Artificial Intelligence
 
 ---
